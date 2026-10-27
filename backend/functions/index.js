@@ -1,29 +1,67 @@
 const { onRequest } = require("firebase-functions/v2/https");
 const cors = require("cors")({ origin: true });
 const crypto = require("crypto");
+const { GoogleGenAI } = require("@google/genai");
 
 // Configuration values
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || "rzp_test_TW4jooL98dxxpy";
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || "TEiQ193RrHpnoVJN2AoBaygA";
-
-const { onRequest } = require("firebase-functions/v2/https");
-const cors = require("cors")({ origin: true });
-const { GoogleGenAI } = require("@google/genai");
-
-// Initialize Gemini Client
 const GEMINI_API_KEY =
   process.env.GEMINI_API_KEY ||
   "AQ.Ab8RN6KC240lbcKSaUB60OTTb3H1qbE3KEcaFVn8xL5FnYNcag";
 
-const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+// Singletons
+let dbInstance = null;
+let razorpayInstance = null;
+let aiInstance = null;
+
+function getDb() {
+  if (!dbInstance) {
+    const { initializeApp, getApps } = require("firebase-admin/app");
+    const { getFirestore } = require("firebase-admin/firestore");
+    if (!getApps().length) {
+      initializeApp({ projectId: "bedtracker-web" });
+    }
+    dbInstance = getFirestore();
+  }
+  return dbInstance;
+}
+
+function getRazorpay() {
+  if (!razorpayInstance) {
+    const Razorpay = require("razorpay");
+    razorpayInstance = new Razorpay({
+      key_id: RAZORPAY_KEY_ID,
+      key_secret: RAZORPAY_KEY_SECRET,
+    });
+  }
+  return razorpayInstance;
+}
+
+function getAI() {
+  if (!aiInstance) {
+    aiInstance = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+  }
+  return aiInstance;
+}
 
 /**
- * AI CLINICAL ENGINE: Multimodal Diagnostic OCR, Visual Inspection & Plain-English Explainer
+ * 1. AI CLINICAL ENGINE: Multimodal Diagnostic OCR, Visual Inspection & Plain-English Explainer
  */
 exports.analyzeMedicalReport = onRequest(
-  { region: "asia-south1", cors: true, timeoutSeconds: 60, memory: "1GiB" },
+  { 
+    region: "asia-south1", 
+    cors: true, 
+    timeoutSeconds: 120, 
+    memory: "1GiB",
+    maxInstances: 10
+  },
   (req, res) => {
     cors(req, res, async () => {
+      if (req.method === "OPTIONS") {
+        return res.status(204).send("");
+      }
+
       if (req.method !== "POST") {
         return res.status(405).json({ error: "Method Not Allowed" });
       }
@@ -35,8 +73,8 @@ exports.analyzeMedicalReport = onRequest(
       }
 
       try {
-        // Strip data URI prefixes if passed from frontend FileReader
-        const cleanBase64 = fileBase64.replace(/^data:[a-zA-Z0-9\/\+]+;base64,/, "");
+        const cleanBase64 = fileBase64.replace(/^data:[a-zA-Z0-9\/\+\-\.]+;base64,/, "");
+        const ai = getAI();
 
         const clinicalPrompt = `
 You are a Board-Certified Clinical Pathologist and Patient Health Educator AI on the MediConnect platform.
@@ -50,7 +88,7 @@ Tasks:
 2. If it contains numeric biomarkers, extract the exact Parameter Name, Measured Value, Reference Range, and flag it as "normal", "low", or "high". If visual (like an allergic rash), describe key visual findings as parameters.
 3. Classify overall urgency into one of: "Normal" | "Moderate" | "Critical".
 4. Write 2-3 clear, compassionate summary bullet points explaining the clinical findings in plain, non-jargon English.
-5. Provide 2-3 actionable, safe lifestyle or dietary precautions (and state whether follow-up with a doctor is advised).
+5. Provide 2-3 actionable, safe lifestyle or dietary precautions.
 
 Respond STRICTLY in valid JSON matching this schema:
 {
@@ -88,7 +126,7 @@ Respond STRICTLY in valid JSON matching this schema:
           ],
           config: {
             responseMimeType: "application/json",
-            temperature: 0.1, // Strict factual determinism
+            temperature: 0.1,
           },
         });
 
@@ -109,39 +147,17 @@ Respond STRICTLY in valid JSON matching this schema:
   }
 );
 
-let dbInstance = null;
-let razorpayInstance = null;
-
-function getDb() {
-  if (!dbInstance) {
-    const { initializeApp, getApps } = require("firebase-admin/app");
-    const { getFirestore } = require("firebase-admin/firestore");
-    if (!getApps().length) {
-      initializeApp({ projectId: "bedtracker-web" });
-    }
-    dbInstance = getFirestore();
-  }
-  return dbInstance;
-}
-
-function getRazorpay() {
-  if (!razorpayInstance) {
-    const Razorpay = require("razorpay");
-    razorpayInstance = new Razorpay({
-      key_id: RAZORPAY_KEY_ID,
-      key_secret: RAZORPAY_KEY_SECRET,
-    });
-  }
-  return razorpayInstance;
-}
-
 /**
- * 1. RAZORPAY: Create Official Order ID
+ * 2. RAZORPAY: Create Official Order ID
  */
 exports.createRazorpayOrder = onRequest(
   { region: "asia-south1", cors: true },
   (req, res) => {
     cors(req, res, async () => {
+      if (req.method === "OPTIONS") {
+        return res.status(204).send("");
+      }
+
       if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
       const { amount, currency = "INR", receipt } = req.body;
@@ -164,12 +180,16 @@ exports.createRazorpayOrder = onRequest(
 );
 
 /**
- * 2. OPD BOOKING: Concurrency Slot Lock & Token Generation
+ * 3. OPD BOOKING: Concurrency Slot Lock & Token Generation
  */
 exports.bookAppointmentWithLock = onRequest(
   { region: "asia-south1", cors: true },
   (req, res) => {
     cors(req, res, async () => {
+      if (req.method === "OPTIONS") {
+        return res.status(204).send("");
+      }
+
       if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
       const {
@@ -185,6 +205,7 @@ exports.bookAppointmentWithLock = onRequest(
         patientPhone,
         consultationMode,
         fee,
+        records,
         razorpayPaymentId,
         razorpay_payment_id,
         razorpayOrderId,
@@ -201,7 +222,6 @@ exports.bookAppointmentWithLock = onRequest(
         return res.status(400).json({ error: "Missing required booking details." });
       }
 
-      // Verify HMAC signature if Razorpay details are provided
       if (orderId && signature && paymentId) {
         try {
           const expectedSignature = crypto
@@ -240,12 +260,12 @@ exports.bookAppointmentWithLock = onRequest(
           fee: Number(fee) || 1000,
           paymentStatus: "paid",
           status: "confirmed",
+          records: records || [], // Syncs patient vault records over to doctor portal
           razorpayPaymentId: paymentId || `pay_mock_${Date.now()}`,
           razorpayOrderId: orderId || `order_mock_${Date.now()}`,
           createdAt: new Date().toISOString(),
         };
 
-        // Safely update doctor slots if the doctor document exists
         if (doctorId) {
           const doctorRef = db.collection("doctors").doc(doctorId);
           const docSnap = await doctorRef.get();
@@ -264,7 +284,6 @@ exports.bookAppointmentWithLock = onRequest(
           }
         }
 
-        // Commit appointment record to Firestore
         await appointmentRef.set(payload);
 
         return res.status(200).json({ success: true, appointment: payload });
@@ -277,12 +296,16 @@ exports.bookAppointmentWithLock = onRequest(
 );
 
 /**
- * 3. HOSPITAL TELEMETRY: Bed Counter Admission/Discharge
+ * 4. HOSPITAL TELEMETRY: Bed Counter Admission/Discharge
  */
 exports.updateBedInventory = onRequest(
   { region: "asia-south1", cors: true },
   (req, res) => {
     cors(req, res, async () => {
+      if (req.method === "OPTIONS") {
+        return res.status(204).send("");
+      }
+
       if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
       const { hospitalId, bedType, action } = req.body;
@@ -332,12 +355,16 @@ exports.updateBedInventory = onRequest(
 );
 
 /**
- * 4. BLOOD BANK: Stock Reservation
+ * 5. BLOOD BANK: Stock Reservation
  */
 exports.deductBloodStock = onRequest(
   { region: "asia-south1", cors: true },
   (req, res) => {
     cors(req, res, async () => {
+      if (req.method === "OPTIONS") {
+        return res.status(204).send("");
+      }
+
       if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
       const { bloodBankId, bloodGroup, units = 1 } = req.body;

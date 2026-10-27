@@ -110,13 +110,16 @@ const BookAppointment = () => {
       patientId: user?.uid || "guest",
       patientEmail: user?.email || "patient@mediconnect.demo",
       patientName: user?.name || user?.email?.split("@")[0] || "Rahul Verma",
+      patientPhone: "+91-9876543210",
+      records: [
+        { title: "CBC & Blood Hemogram", uploadedAt: "Today" }
+      ],
       createdAt: new Date().toISOString(),
     };
 
     sessionStorage.setItem("pendingBooking", JSON.stringify(payload));
     navigate("/payment");
   };
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
       <Header />
